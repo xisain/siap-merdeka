@@ -1,0 +1,17 @@
+{
+  "projects": {
+    "default": "absensi-pkm-merdeka"
+  },
+  "targets": {
+    "absensi-pkm-merdeka": {
+      "hosting": {
+        "staging": [
+          "absensi-pkm-merdeka-staging"
+        ],
+        "prod": [
+          "absensi-pkm-merdeka"
+        ]
+      }
+    }
+  }
+}
