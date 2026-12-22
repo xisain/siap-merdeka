@@ -65,13 +65,21 @@ class AuthViewModel extends ChangeNotifier {
 
   /// Checks stored Bearer token on startup via `GET /api/v1/auth/me`.
   /// Preserves the token when a network/timeout error occurs so the user can retry.
-  Future<void> checkSession() async {
+  /// When [minDuration] is provided, waits at least that long before transitioning
+  /// out of the checking state (useful for keeping the splash screen visible).
+  Future<void> checkSession({Duration minDuration = Duration.zero}) async {
     _status = AuthStatus.checking;
     _errorMessage = null;
     notifyListeners();
 
+    final minDelay =
+        minDuration > Duration.zero ? Future<void>.delayed(minDuration) : null;
+
     try {
       final restoredUser = await _authRepository.restoreSession();
+      if (minDelay != null) {
+        await minDelay;
+      }
       if (restoredUser != null) {
         _user = restoredUser;
         _status = AuthStatus.authenticated;
@@ -80,9 +88,15 @@ class AuthViewModel extends ChangeNotifier {
         _status = AuthStatus.unauthenticated;
       }
     } on ApiException catch (e) {
+      if (minDelay != null) {
+        await minDelay;
+      }
       _errorMessage = e.message;
       _status = AuthStatus.networkError;
     } catch (_) {
+      if (minDelay != null) {
+        await minDelay;
+      }
       _errorMessage =
           'Gagal memeriksa sesi. Periksa koneksi internet Anda lalu coba lagi.';
       _status = AuthStatus.networkError;

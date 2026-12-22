@@ -1,3 +1,4 @@
+import 'package:flutter_svg/flutter_svg.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:provider/provider.dart';
 
@@ -5,7 +6,12 @@ import '../../../core/theme/app_theme.dart';
 import '../view_models/auth_view_model.dart';
 
 class SplashScreen extends StatefulWidget {
-  const SplashScreen({super.key});
+  const SplashScreen({
+    super.key,
+    this.minDisplayDuration = const Duration(seconds: 3),
+  });
+
+  final Duration minDisplayDuration;
 
   @override
   State<SplashScreen> createState() => _SplashScreenState();
@@ -19,7 +25,7 @@ class _SplashScreenState extends State<SplashScreen> {
       if (!mounted) return;
       final authVm = context.read<AuthViewModel>();
       if (authVm.status == AuthStatus.initial) {
-        authVm.checkSession();
+        authVm.checkSession(minDuration: widget.minDisplayDuration);
       }
     });
   }
@@ -39,16 +45,23 @@ class _SplashScreenState extends State<SplashScreen> {
               mainAxisSize: MainAxisSize.min,
               children: [
                 Container(
-                  width: 84,
-                  height: 84,
+                  width: 92,
+                  height: 92,
+                  padding: const EdgeInsets.all(14),
                   decoration: BoxDecoration(
-                    color: Colors.white.withValues(alpha: 0.16),
-                    borderRadius: BorderRadius.circular(24),
-                  ),
-                  child: const Icon(
-                    Icons.local_hospital_rounded,
-                    size: 46,
                     color: Colors.white,
+                    borderRadius: BorderRadius.circular(24),
+                    boxShadow: [
+                      BoxShadow(
+                        color: Colors.black.withValues(alpha: 0.12),
+                        blurRadius: 16,
+                        offset: const Offset(0, 6),
+                      ),
+                    ],
+                  ),
+                  child: SvgPicture.asset(
+                    'assets/images/logo.svg',
+                    fit: BoxFit.contain,
                   ),
                 ),
                 const SizedBox(height: 20),

@@ -10,6 +10,7 @@ import 'package:path_provider/path_provider.dart';
 
 import '../../../../data/services/camera_selfie_service.dart';
 import '../../../../domain/logic/face_liveness_evaluator.dart';
+import '../../../../domain/logic/selfie_crop_helper.dart';
 import '../../../core/theme/app_theme.dart';
 
 class LiveSelfieCameraScreen extends StatefulWidget {
@@ -31,6 +32,7 @@ class _LiveSelfieCameraScreenState extends State<LiveSelfieCameraScreen> {
   bool _isProcessingFrame = false;
   bool _isCapturing = false;
   String? _cameraError;
+  Size? _cameraViewportSize;
 
   LivenessEvaluation _evaluation = const LivenessEvaluation(
     stage: LivenessStage.noFace,
@@ -170,10 +172,29 @@ class _LiveSelfieCameraScreenState extends State<LiveSelfieCameraScreen> {
     }
   }
 
+  DeviceOrientation _applicableOrientation(CameraController controller) {
+    final value = controller.value;
+    if (value.isRecordingVideo && value.recordingOrientation != null) {
+      return value.recordingOrientation!;
+    }
+    return value.previewPauseOrientation ??
+        value.lockedCaptureOrientation ??
+        value.deviceOrientation;
+  }
+
+  double _displayedPreviewAspectRatio(CameraController controller) {
+    return computeDisplayedPreviewAspectRatio(
+      rawCameraAspectRatio: controller.value.aspectRatio,
+      applicableOrientation: _applicableOrientation(controller),
+      isWeb: kIsWeb,
+    );
+  }
+
   Future<void> _captureAndReturn() async {
     final controller = _controller;
     if (controller == null || _isCapturing) return;
 
+    final fallbackViewportSize = MediaQuery.sizeOf(context);
     setState(() => _isCapturing = true);
     try {
       if (!kIsWeb && controller.value.isStreamingImages) {
@@ -181,10 +202,36 @@ class _LiveSelfieCameraScreenState extends State<LiveSelfieCameraScreen> {
       }
 
       final rawFile = await controller.takePicture();
+      final rawBytes = await rawFile.readAsBytes();
+
+      final viewportSize = _cameraViewportSize ?? fallbackViewportSize;
+      final orientation = _applicableOrientation(controller);
+      final isPortraitCapture =
+          orientation == DeviceOrientation.portraitUp ||
+          orientation == DeviceOrientation.portraitDown;
+      final displayedAspect = _displayedPreviewAspectRatio(controller);
+      final frontCamera = _frontCamera;
+
+      final cropParams = SelfieCropParams(
+        rawBytes: rawBytes,
+        viewportWidth: viewportSize.width,
+        viewportHeight: viewportSize.height,
+        displayedPreviewAspectRatio: displayedAspect,
+        sensorOrientation: frontCamera?.sensorOrientation ?? 0,
+        isPortraitCapture: isPortraitCapture,
+        isFrontCamera:
+            frontCamera == null ||
+            frontCamera.lensDirection == CameraLensDirection.front,
+        isWeb: kIsWeb,
+        maxBytes: _maxBytes,
+      );
+
+      final croppedBytes = kIsWeb
+          ? cropSelfieToOvalJpeg(cropParams)
+          : await compute(cropSelfieToOvalJpeg, cropParams);
 
       if (kIsWeb) {
-        final bytes = await rawFile.readAsBytes();
-        if (bytes.length > _maxBytes) {
+        if (croppedBytes.length > _maxBytes) {
           throw const SelfieException(
             'Ukuran foto selfie melebihi batas 2 MB. Silakan coba lagi.',
           );
@@ -196,15 +243,26 @@ class _LiveSelfieCameraScreenState extends State<LiveSelfieCameraScreen> {
             path: rawFile.path,
             fileName:
                 'selfie_web_${DateTime.now().millisecondsSinceEpoch}.jpg',
-            sizeBytes: bytes.length,
-            bytes: bytes,
+            sizeBytes: croppedBytes.length,
+            bytes: croppedBytes,
             isLivenessVerified: false,
           ),
         );
         return;
       }
 
-      final compressed = await _compressImage(rawFile.path);
+      final tempDir = await getTemporaryDirectory();
+      final croppedPath =
+          '${tempDir.path}${Platform.pathSeparator}selfie_crop_${DateTime.now().millisecondsSinceEpoch}.jpg';
+      final croppedFile = await File(croppedPath).writeAsBytes(
+        croppedBytes,
+        flush: true,
+      );
+
+      final compressed = await _compressImage(croppedFile.path);
+      if (compressed.path != croppedFile.path) {
+        croppedFile.delete().catchError((_) => croppedFile);
+      }
       final sizeBytes = await compressed.length();
 
       if (sizeBytes > _maxBytes) {
@@ -378,123 +436,170 @@ class _LiveSelfieCameraScreenState extends State<LiveSelfieCameraScreen> {
                     ),
                   ),
                 )
-              : Stack(
-                  fit: StackFit.expand,
-                  children: [
-                    if (controller != null && controller.value.isInitialized)
-                      Center(child: CameraPreview(controller)),
-                    CustomPaint(
-                      painter: _FaceOvalOverlayPainter(
-                        borderColor: _overlayBorderColor(),
-                      ),
-                    ),
-                    Positioned(
-                      top: 20,
-                      left: 20,
-                      right: 20,
-                      child: Container(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 16,
-                          vertical: 12,
-                        ),
-                        decoration: BoxDecoration(
-                          color: Colors.black.withValues(alpha: 0.72),
-                          borderRadius: BorderRadius.circular(14),
-                          border: Border.all(
-                            color: _overlayBorderColor().withValues(alpha: 0.8),
+              : LayoutBuilder(
+                  builder: (context, constraints) {
+                    final viewportSize = Size(
+                      constraints.maxWidth,
+                      constraints.maxHeight,
+                    );
+                    _cameraViewportSize = viewportSize;
+                    final ovalGeometry = SelfieOvalGeometry.fromViewport(
+                      viewportSize,
+                    );
+
+                    return Stack(
+                      fit: StackFit.expand,
+                      children: [
+                        if (controller != null &&
+                            controller.value.isInitialized)
+                          _buildCameraPreview(
+                            controller: controller,
+                            viewportSize: viewportSize,
+                          ),
+                        IgnorePointer(
+                          child: CustomPaint(
+                            painter: _FaceOvalOverlayPainter(
+                              geometry: ovalGeometry,
+                              borderColor: _overlayBorderColor(),
+                            ),
                           ),
                         ),
-                        child: Row(
-                          children: [
-                            Icon(
-                              _evaluation.isVerified
-                                  ? Icons.verified_user_rounded
-                                  : _evaluation.isFaceValid
-                                      ? Icons.remove_red_eye_outlined
-                                      : Icons.face_retouching_natural,
-                              color: _overlayBorderColor(),
+                        Positioned(
+                          top: 20,
+                          left: 20,
+                          right: 20,
+                          child: Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 16,
+                              vertical: 12,
                             ),
-                            const SizedBox(width: 10),
-                            Expanded(
-                              child: Text(
-                                _evaluation.instruction,
-                                style: const TextStyle(
-                                  color: Colors.white,
-                                  fontSize: 13,
-                                  fontWeight: FontWeight.w600,
-                                ),
+                            decoration: BoxDecoration(
+                              color: Colors.black.withValues(alpha: 0.72),
+                              borderRadius: BorderRadius.circular(14),
+                              border: Border.all(
+                                color: _overlayBorderColor()
+                                    .withValues(alpha: 0.8),
                               ),
                             ),
-                          ],
-                        ),
-                      ),
-                    ),
-                    Positioned(
-                      left: 20,
-                      right: 20,
-                      bottom: 28,
-                      child: Column(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          if (kIsWeb)
-                            SizedBox(
-                              width: 240,
-                              child: FilledButton.icon(
-                                onPressed:
-                                    _isCapturing ? null : _captureAndReturn,
-                                icon: _isCapturing
-                                    ? const SizedBox(
-                                        width: 18,
-                                        height: 18,
-                                        child: CircularProgressIndicator(
-                                          strokeWidth: 2,
-                                          color: Colors.white,
-                                        ),
-                                      )
-                                    : const Icon(Icons.camera_alt_rounded),
-                                label: Text(
-                                  _isCapturing
-                                      ? 'Mengambil Foto...'
-                                      : 'Ambil Foto Selfie',
-                                ),
-                              ),
-                            )
-                          else ...[
-                            Row(
-                              mainAxisAlignment: MainAxisAlignment.center,
+                            child: Row(
                               children: [
-                                _StepDot(
-                                  label: '1. Wajah',
-                                  active: _evaluation.isFaceValid ||
-                                      _evaluation.isVerified,
+                                Icon(
+                                  _evaluation.isVerified
+                                      ? Icons.verified_user_rounded
+                                      : _evaluation.isFaceValid
+                                          ? Icons.remove_red_eye_outlined
+                                          : Icons.face_retouching_natural,
+                                  color: _overlayBorderColor(),
                                 ),
-                                const SizedBox(width: 8),
-                                _StepDot(
-                                  label: '2. Berkedip',
-                                  active: _evaluation.stage ==
-                                          LivenessStage.blinkClosing ||
-                                      _evaluation.isVerified,
-                                ),
-                                const SizedBox(width: 8),
-                                _StepDot(
-                                  label: '3. Ambil Foto',
-                                  active:
-                                      _evaluation.isVerified || _isCapturing,
+                                const SizedBox(width: 10),
+                                Expanded(
+                                  child: Text(
+                                    _evaluation.instruction,
+                                    style: const TextStyle(
+                                      color: Colors.white,
+                                      fontSize: 13,
+                                      fontWeight: FontWeight.w600,
+                                    ),
+                                  ),
                                 ),
                               ],
                             ),
-                            if (_isCapturing) ...[
-                              const SizedBox(height: 16),
-                              const CircularProgressIndicator(
-                                color: Color(0xFF10B981),
-                              ),
+                          ),
+                        ),
+                        Positioned(
+                          left: 20,
+                          right: 20,
+                          bottom: 28,
+                          child: Column(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              if (kIsWeb)
+                                SizedBox(
+                                  width: 240,
+                                  child: FilledButton.icon(
+                                    onPressed: _isCapturing
+                                        ? null
+                                        : _captureAndReturn,
+                                    icon: _isCapturing
+                                        ? const SizedBox(
+                                            width: 18,
+                                            height: 18,
+                                            child: CircularProgressIndicator(
+                                              strokeWidth: 2,
+                                              color: Colors.white,
+                                            ),
+                                          )
+                                        : const Icon(Icons.camera_alt_rounded),
+                                    label: Text(
+                                      _isCapturing
+                                          ? 'Mengambil Foto...'
+                                          : 'Ambil Foto Selfie',
+                                    ),
+                                  ),
+                                )
+                              else ...[
+                                Row(
+                                  mainAxisAlignment: MainAxisAlignment.center,
+                                  children: [
+                                    _StepDot(
+                                      label: '1. Wajah',
+                                      active: _evaluation.isFaceValid ||
+                                          _evaluation.isVerified,
+                                    ),
+                                    const SizedBox(width: 8),
+                                    _StepDot(
+                                      label: '2. Berkedip',
+                                      active: _evaluation.stage ==
+                                              LivenessStage.blinkClosing ||
+                                          _evaluation.isVerified,
+                                    ),
+                                    const SizedBox(width: 8),
+                                    _StepDot(
+                                      label: '3. Ambil Foto',
+                                      active: _evaluation.isVerified ||
+                                          _isCapturing,
+                                    ),
+                                  ],
+                                ),
+                                if (_isCapturing) ...[
+                                  const SizedBox(height: 16),
+                                  const CircularProgressIndicator(
+                                    color: Color(0xFF10B981),
+                                  ),
+                                ],
+                              ],
                             ],
-                          ],
-                        ],
-                      ),
-                    ),
-                  ],
+                          ),
+                        ),
+                      ],
+                    );
+                  },
                 ),
+    );
+  }
+
+  Widget _buildCameraPreview({
+    required CameraController controller,
+    required Size viewportSize,
+  }) {
+    final displayedAspect = _displayedPreviewAspectRatio(controller);
+    const baseHeight = 1000.0;
+    final previewBoxWidth = baseHeight * displayedAspect;
+
+    return ClipRect(
+      child: SizedBox(
+        width: viewportSize.width,
+        height: viewportSize.height,
+        child: FittedBox(
+          fit: BoxFit.cover,
+          alignment: Alignment.center,
+          child: SizedBox(
+            width: previewBoxWidth,
+            height: baseHeight,
+            child: CameraPreview(controller),
+          ),
+        ),
+      ),
     );
   }
 }
@@ -531,19 +636,17 @@ class _StepDot extends StatelessWidget {
 }
 
 class _FaceOvalOverlayPainter extends CustomPainter {
-  const _FaceOvalOverlayPainter({required this.borderColor});
+  const _FaceOvalOverlayPainter({
+    required this.geometry,
+    required this.borderColor,
+  });
 
+  final SelfieOvalGeometry geometry;
   final Color borderColor;
 
   @override
   void paint(Canvas canvas, Size size) {
-    final ovalWidth = size.width * 0.70;
-    final ovalHeight = ovalWidth * 1.32;
-    final ovalRect = Rect.fromCenter(
-      center: Offset(size.width / 2, size.height * 0.45),
-      width: ovalWidth,
-      height: ovalHeight,
-    );
+    final ovalRect = geometry.ovalRect;
 
     final overlayPath = Path()
       ..addRect(Rect.fromLTWH(0, 0, size.width, size.height))
@@ -566,6 +669,7 @@ class _FaceOvalOverlayPainter extends CustomPainter {
 
   @override
   bool shouldRepaint(covariant _FaceOvalOverlayPainter oldDelegate) {
-    return oldDelegate.borderColor != borderColor;
+    return oldDelegate.borderColor != borderColor ||
+        oldDelegate.geometry != geometry;
   }
 }

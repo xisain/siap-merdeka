@@ -21,10 +21,12 @@
   <meta name="description" content="Aplikasi Presensi Pegawai Puskesmas Merdeka">
 
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+  <meta name="theme-color" content="#F4F7F6">
 
   <!-- iOS meta tags & icons -->
   <meta name="mobile-web-app-capable" content="yes">
-  <meta name="apple-mobile-web-app-status-bar-style" content="black">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
   <meta name="apple-mobile-web-app-title" content="SIAP MERDEKA">
   <link rel="apple-touch-icon" href="icons/icon-192.png">
 
@@ -33,6 +35,25 @@
 
   <title>SIAP MERDEKA</title>
   <link rel="manifest" href="manifest.json">
+
+  <style>
+    html, body {
+      margin: 0;
+      padding: 0;
+      width: 100%;
+      height: 100%;
+      height: 100dvh;
+      min-height: 100dvh;
+      overflow: hidden;
+      background-color: #F4F7F6;
+      overscroll-behavior: none;
+    }
+
+    body {
+      position: fixed;
+      inset: 0;
+    }
+  </style>
 </head>
 <body>
   <!--

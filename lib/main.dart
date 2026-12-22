@@ -233,12 +233,13 @@ class AbsenPkmApp extends StatelessWidget {
           return LayoutBuilder(
             builder: (context, constraints) {
               if (constraints.maxWidth <= 600) {
-                return content;
+                return SizedBox.expand(child: content);
               }
               return ColoredBox(
                 color: const Color(0xFFE2E8F0),
                 child: Center(
                   child: Container(
+                    height: double.infinity,
                     constraints: const BoxConstraints(maxWidth: 520),
                     clipBehavior: Clip.antiAlias,
                     decoration: BoxDecoration(
